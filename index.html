@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="Olympus Gym" />
   <meta name="theme-color" content="#090B10" />
   <title>Olympus Gym — Seguimiento de Rutinas</title>
@@ -43,7 +43,7 @@
       border-right: 1px solid rgba(255, 255, 255, 0.05);
     }
     .safe-top {
-      padding-top: max(12px, env(safe-area-inset-top));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
     }
     .safe-bottom {
       padding-bottom: max(12px, env(safe-area-inset-bottom));
@@ -59,9 +59,7 @@
       font-variant-numeric: tabular-nums;
     }
     .glass-bar {
-      background: rgba(13, 17, 26, 0.88);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      background: #0D111A;
     }
     .exercise-img-box {
       background: #FFFFFF;
