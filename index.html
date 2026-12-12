@@ -10,7 +10,8 @@
   <title>Olympus Gym — Seguimiento de Rutinas</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js"></script>
   <style>
     :root {
       --bg-base: #090B10;
@@ -43,7 +44,7 @@
       border-right: 1px solid rgba(255, 255, 255, 0.05);
     }
     .safe-top {
-  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+      padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
     }
     .safe-bottom {
       padding-bottom: max(12px, env(safe-area-inset-bottom));
@@ -278,18 +279,22 @@
 
     <!-- Bottom iOS Tab Bar -->
     <nav class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[460px] z-30 glass-bar border-t border-white/10 safe-bottom">
-      <div class="grid grid-cols-3 h-16">
+      <div class="grid grid-cols-4 h-16">
         <button id="tab-routine" type="button" data-tab="routine" class="tab-btn flex flex-col items-center justify-center gap-1 text-[#F5B700]">
           <i data-lucide="dumbbell" class="w-5 h-5"></i>
-          <span class="text-[11px] font-semibold">Rutina</span>
+          <span class="text-[10px] font-semibold">Rutina</span>
+        </button>
+        <button id="tab-calendar" type="button" data-tab="calendar" class="tab-btn flex flex-col items-center justify-center gap-1 text-slate-400">
+          <i data-lucide="calendar-days" class="w-5 h-5"></i>
+          <span class="text-[10px] font-semibold">Calendario</span>
         </button>
         <button id="tab-timer" type="button" data-tab="timer" class="tab-btn flex flex-col items-center justify-center gap-1 text-slate-400">
           <i data-lucide="timer" class="w-5 h-5"></i>
-          <span class="text-[11px] font-semibold">Temporizador</span>
+          <span class="text-[10px] font-semibold">Temporizador</span>
         </button>
         <button id="tab-progress" type="button" data-tab="progress" class="tab-btn flex flex-col items-center justify-center gap-1 text-slate-400">
           <i data-lucide="bar-chart-3" class="w-5 h-5"></i>
-          <span class="text-[11px] font-semibold">Progreso</span>
+          <span class="text-[10px] font-semibold">Progreso</span>
         </button>
       </div>
     </nav>
@@ -546,8 +551,8 @@
     // 0. SUPABASE CLOUD CONFIGURATION (Pega aquí las claves de tu proyecto)
     // =========================================================================
     const SUPABASE_CONFIG = {
-  url: "https://vbbsqnbtptqeujgzcqol.supabase.co",
-  anonKey: "sb_publishable_Ix_k8u-LIDOkTgF4BKoPgA_vxM3qxex"
+      url: "https://vbbsqnbtptqeujgzcqol.supabase.co",
+      anonKey: "sb_publishable_Ix_k8u-LIDOkTgF4BKoPgA_vxM3qxex"
     };
 
     // =========================================================================
@@ -747,9 +752,13 @@
       syncTimer: null
     };
 
+    function normalizeSupabaseUrl(u) {
+      return String(u || "").trim().replace(/\/rest\/v1\/?$/i, "").replace(/\/+$/, "");
+    }
+
     function getEffectiveSupabaseConfig() {
       if (SUPABASE_CONFIG.url && SUPABASE_CONFIG.anonKey) {
-        return { url: SUPABASE_CONFIG.url.trim(), anonKey: SUPABASE_CONFIG.anonKey.trim() };
+        return { url: normalizeSupabaseUrl(SUPABASE_CONFIG.url), anonKey: SUPABASE_CONFIG.anonKey.trim() };
       }
       try {
         const saved = JSON.parse(localStorage.getItem(SB_LOCAL_CFG_KEY) || "null");
@@ -2023,13 +2032,513 @@
       });
     }
 
+    // =========================================================================
+    // 7A. CALENDAR & MONTHLY ANALYTICS VIEW (80% GREEN / 50-79% ORANGE / <50% RED)
+    // =========================================================================
+    const nowInit = new Date();
+    const calendarUI = {
+      year: nowInit.getFullYear(),
+      month: nowInit.getMonth(), // 0-11
+      selectedDateKey: null,     // "YYYY-MM-DD"
+      charts: []
+    };
+
+    function destroyCalendarCharts() {
+      calendarUI.charts.forEach((ch) => {
+        try { ch.destroy(); } catch (e) {}
+      });
+      calendarUI.charts = [];
+    }
+
+    function toDateKey(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+      const d = String(dateObj.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    function getSessionPct(h) {
+      if (typeof h.pct === "number" && !isNaN(h.pct)) return h.pct;
+      if (h.totalSets > 0) return Math.round((h.completedSets / h.totalSets) * 100);
+      return 0;
+    }
+
+    function getComplianceTier(pct) {
+      if (pct >= 80) {
+        return {
+          label: "Aceptable (≥80%)",
+          short: "Óptimo",
+          color: "#22C55E",
+          bg: "bg-emerald-500/20",
+          border: "border-emerald-500/50",
+          text: "text-emerald-400",
+          cell: "bg-emerald-500/25 border-emerald-400/60 text-emerald-200"
+        };
+      }
+      if (pct >= 50) {
+        return {
+          label: "Parcial (50–79%)",
+          short: "Parcial",
+          color: "#F59E0B",
+          bg: "bg-amber-500/20",
+          border: "border-amber-500/50",
+          text: "text-amber-400",
+          cell: "bg-amber-500/25 border-amber-400/60 text-amber-200"
+        };
+      }
+      return {
+        label: "Bajo (<50%)",
+        short: "Bajo",
+        color: "#EF4444",
+        bg: "bg-red-500/20",
+        border: "border-red-500/50",
+        text: "text-red-400",
+        cell: "bg-red-500/25 border-red-400/60 text-red-200"
+      };
+    }
+
+    function buildHistoryByDate() {
+      const map = {};
+      state.history.forEach((h) => {
+        const dt = new Date(h.dateISO);
+        if (isNaN(dt.getTime())) return;
+        const key = toDateKey(dt);
+        if (!map[key]) map[key] = [];
+        map[key].push(h);
+      });
+      return map;
+    }
+
+    function getDaySummaryFromSessions(sessions) {
+      if (!sessions || sessions.length === 0) return null;
+      const pcts = sessions.map(getSessionPct);
+      const avgPct = Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length);
+      const totalVol = sessions.reduce((a, s) => a + (Number(s.volume) || 0), 0);
+      const totalDur = sessions.reduce((a, s) => a + (Number(s.durationSec) || 0), 0);
+      return { avgPct, totalVol, totalDur, sessions };
+    }
+
+    function renderCalendarView() {
+      const monthNames = [
+        "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+      ];
+      const y = calendarUI.year;
+      const m = calendarUI.month;
+      const firstDay = new Date(y, m, 1);
+      const daysInMonth = new Date(y, m + 1, 0).getDate();
+      // Monday-first offset (0=Mon .. 6=Sun)
+      const startOffset = (firstDay.getDay() + 6) % 7;
+      const todayKey = toDateKey(new Date());
+
+      const byDate = buildHistoryByDate();
+
+      // Gather stats for selected month
+      let trainedDays = 0;
+      let greenDays = 0;
+      let orangeDays = 0;
+      let redDays = 0;
+      let sumPct = 0;
+      let monthVolume = 0;
+
+      const cellsHtml = [];
+      for (let pad = 0; pad < startOffset; pad++) {
+        cellsHtml.push(`<div class="h-12"></div>`);
+      }
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const key = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        const summary = getDaySummaryFromSessions(byDate[key]);
+        const isToday = key === todayKey;
+        const isSelected = calendarUI.selectedDateKey === key;
+
+        let cellStyle = "bg-[#0F131D] border-white/5 text-slate-400";
+        let pctLabel = "";
+
+        if (summary) {
+          trainedDays += 1;
+          sumPct += summary.avgPct;
+          monthVolume += summary.totalVol;
+          const tier = getComplianceTier(summary.avgPct);
+          if (summary.avgPct >= 80) greenDays += 1;
+          else if (summary.avgPct >= 50) orangeDays += 1;
+          else redDays += 1;
+          cellStyle = tier.cell;
+          pctLabel = `<span class="text-[9px] font-extrabold leading-none mt-0.5 tabular-nums">${summary.avgPct}%</span>`;
+        }
+
+        const ringClass = isSelected
+          ? "ring-2 ring-[#F5B700] scale-[1.03]"
+          : (isToday ? "ring-1 ring-white/50" : "");
+
+        cellsHtml.push(`
+          <button type="button" data-cal-day="${key}" class="h-12 rounded-xl border flex flex-col items-center justify-center transition active:scale-95 ${cellStyle} ${ringClass}">
+            <span class="text-xs font-bold tabular-nums leading-none">${d}</span>
+            ${pctLabel}
+          </button>
+        `);
+      }
+
+      const monthAvgPct = trainedDays > 0 ? Math.round(sumPct / trainedDays) : 0;
+      const monthTier = trainedDays > 0 ? getComplianceTier(monthAvgPct) : null;
+      const greenRate = trainedDays > 0 ? Math.round((greenDays / trainedDays) * 100) : 0;
+
+      // Selected day detail panel
+      let detailHtml = "";
+      if (calendarUI.selectedDateKey) {
+        const selSummary = getDaySummaryFromSessions(byDate[calendarUI.selectedDateKey]);
+        const parts = calendarUI.selectedDateKey.split("-");
+        const niceDate = `${parts[2]}/${parts[1]}/${parts[0]}`;
+        if (!selSummary) {
+          detailHtml = `
+            <div class="mt-4 p-4 rounded-2xl bg-[#0F131D] border border-white/10 text-center">
+              <p class="text-xs font-bold text-slate-300">${niceDate}</p>
+              <p class="text-xs text-slate-500 mt-1">Sin sesiones guardadas en esta fecha.</p>
+            </div>
+          `;
+        } else {
+          const tier = getComplianceTier(selSummary.avgPct);
+          detailHtml = `
+            <div class="mt-4 p-4 rounded-2xl bg-[#0F131D] border ${tier.border}">
+              <div class="flex items-center justify-between gap-2 mb-2.5">
+                <div>
+                  <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Detalle del ${niceDate}</p>
+                  <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${tier.bg} ${tier.text}">
+                    ${selSummary.avgPct}% · ${tier.label}
+                  </span>
+                </div>
+                <span class="text-xs font-bold text-slate-300 tabular-nums">${selSummary.sessions.length} sesión(es)</span>
+              </div>
+              <div class="space-y-2">
+                ${selSummary.sessions.map((s) => {
+                  const sp = getSessionPct(s);
+                  const st = getComplianceTier(sp);
+                  return `
+                    <div class="p-2.5 rounded-xl bg-[#131722] border border-white/5 flex items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <p class="text-xs font-bold text-white truncate">${escapeAttr(s.dayTitle)}</p>
+                        <p class="text-[11px] text-slate-400 tabular-nums mt-0.5">${s.completedSets}/${s.totalSets} series · ${formatClock(s.durationSec)} · ${(Number(s.volume) || 0).toLocaleString()} ${escapeAttr(s.unit || state.unit)}</p>
+                      </div>
+                      <span class="px-2 py-1 rounded-lg text-xs font-extrabold tabular-nums ${st.bg} ${st.text}">${sp}%</span>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      return `
+        <!-- Month Summary Header -->
+        <section class="bg-gradient-to-br from-[#192030] to-[#121622] border border-white/10 rounded-3xl p-4 mb-4">
+          <div class="flex items-center justify-between gap-2">
+            <button id="btn-cal-prev" type="button" class="p-2 rounded-xl bg-white/10 text-white active:scale-95" aria-label="Mes anterior">
+              <i data-lucide="chevron-left" class="w-4 h-4"></i>
+            </button>
+            <div class="text-center">
+              <h2 class="text-base font-extrabold text-white tracking-tight">${monthNames[m]} ${y}</h2>
+              <p class="text-[11px] text-slate-400">Meta aceptable: ≥ 80% por rutina</p>
+            </div>
+            <button id="btn-cal-next" type="button" class="p-2 rounded-xl bg-white/10 text-white active:scale-95" aria-label="Mes siguiente">
+              <i data-lucide="chevron-right" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <div class="mt-4 grid grid-cols-3 gap-2">
+            <div class="p-2.5 rounded-2xl bg-black/30 border border-white/5 text-center">
+              <p class="text-[10px] font-semibold uppercase text-slate-400">Promedio mes</p>
+              <p class="text-xl font-extrabold tabular-nums mt-0.5 ${monthTier ? monthTier.text : "text-slate-500"}">${trainedDays > 0 ? monthAvgPct + "%" : "—"}</p>
+            </div>
+            <div class="p-2.5 rounded-2xl bg-black/30 border border-white/5 text-center">
+              <p class="text-[10px] font-semibold uppercase text-slate-400">Días ≥80%</p>
+              <p class="text-xl font-extrabold text-emerald-400 tabular-nums mt-0.5">${greenDays}<span class="text-xs text-slate-500">/${trainedDays}</span></p>
+            </div>
+            <div class="p-2.5 rounded-2xl bg-black/30 border border-white/5 text-center">
+              <p class="text-[10px] font-semibold uppercase text-slate-400">Consistencia</p>
+              <p class="text-xl font-extrabold text-[#F5B700] tabular-nums mt-0.5">${trainedDays > 0 ? greenRate + "%" : "—"}</p>
+            </div>
+          </div>
+
+          <!-- Color Legend -->
+          <div class="mt-3 flex items-center justify-center gap-3 text-[10px] font-semibold text-slate-300">
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> ≥80% Aceptable</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span> 50–79%</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> &lt;50%</span>
+          </div>
+        </section>
+
+        <!-- Interactive Calendar Grid -->
+        <section class="bg-[#131722] border border-white/10 rounded-3xl p-4 mb-4">
+          <div class="grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+            <span>Lun</span><span>Mar</span><span>Mié</span><span>Jue</span><span>Vie</span><span>Sáb</span><span>Dom</span>
+          </div>
+          <div class="grid grid-cols-7 gap-1.5">
+            ${cellsHtml.join("")}
+          </div>
+          ${detailHtml}
+        </section>
+
+        <!-- Daily Compliance Bar Chart -->
+        <section class="bg-[#131722] border border-white/10 rounded-3xl p-4 mb-4">
+          <div class="flex items-center justify-between mb-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Cumplimiento diario (${monthNames[m]})</h3>
+              <p class="text-[11px] text-slate-500">Línea de meta aceptable al 80%</p>
+            </div>
+            <span class="text-xs font-bold text-slate-400 tabular-nums">${monthVolume.toLocaleString()} ${state.unit}</span>
+          </div>
+          ${trainedDays === 0 ? `
+            <div class="py-8 text-center">
+              <p class="text-xs font-semibold text-slate-400">Sin sesiones registradas en ${monthNames[m]}</p>
+              <p class="text-[11px] text-slate-500 mt-1">Finaliza una rutina en la pestaña Rutina para ver tu gráfica aquí.</p>
+            </div>
+          ` : `
+            <div class="relative h-52 w-full">
+              <canvas id="chart-daily-month"></canvas>
+            </div>
+          `}
+        </section>
+
+        <!-- Monthly Evolution (Last 6 Months) + Distribution -->
+        <section class="grid grid-cols-1 gap-4">
+          <div class="bg-[#131722] border border-white/10 rounded-3xl p-4">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-1">Tendencia mensual (últimos 6 meses)</h3>
+            <p class="text-[11px] text-slate-500 mb-3">Promedio de cumplimiento % por mes</p>
+            <div class="relative h-48 w-full">
+              <canvas id="chart-monthly-trend"></canvas>
+            </div>
+          </div>
+
+          <div class="bg-[#131722] border border-white/10 rounded-3xl p-4">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-1">Distribución estadística del mes</h3>
+            <p class="text-[11px] text-slate-500 mb-3">Días en verde (≥80%), naranja (50–79%) y rojo (&lt;50%)</p>
+            ${trainedDays === 0 ? `
+              <p class="text-xs text-slate-500 text-center py-6">Aún sin datos este mes.</p>
+            ` : `
+              <div class="grid grid-cols-2 items-center gap-3">
+                <div class="relative h-40 w-full">
+                  <canvas id="chart-tier-doughnut"></canvas>
+                </div>
+                <div class="space-y-2 text-xs">
+                  <div class="flex items-center justify-between p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                    <span class="font-semibold text-emerald-300">≥ 80%</span>
+                    <span class="font-extrabold text-white tabular-nums">${greenDays} d</span>
+                  </div>
+                  <div class="flex items-center justify-between p-2 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                    <span class="font-semibold text-amber-300">50–79%</span>
+                    <span class="font-extrabold text-white tabular-nums">${orangeDays} d</span>
+                  </div>
+                  <div class="flex items-center justify-between p-2 rounded-xl bg-red-500/10 border border-red-500/20">
+                    <span class="font-semibold text-red-300">&lt; 50%</span>
+                    <span class="font-extrabold text-white tabular-nums">${redDays} d</span>
+                  </div>
+                </div>
+              </div>
+            `}
+          </div>
+        </section>
+      `;
+    }
+
+    function initCalendarCharts() {
+      destroyCalendarCharts();
+      if (!window.Chart) return;
+
+      const byDate = buildHistoryByDate();
+      const y = calendarUI.year;
+      const m = calendarUI.month;
+      const daysInMonth = new Date(y, m + 1, 0).getDate();
+
+      // 1. Daily bar chart for selected month
+      const dailyCanvas = document.getElementById("chart-daily-month");
+      const dayLabels = [];
+      const dayValues = [];
+      const dayColors = [];
+      let greenCount = 0, orangeCount = 0, redCount = 0;
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const key = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        const sum = getDaySummaryFromSessions(byDate[key]);
+        if (sum) {
+          dayLabels.push(`Día ${d}`);
+          dayValues.push(sum.avgPct);
+          const tier = getComplianceTier(sum.avgPct);
+          dayColors.push(tier.color);
+          if (sum.avgPct >= 80) greenCount++;
+          else if (sum.avgPct >= 50) orangeCount++;
+          else redCount++;
+        }
+      }
+
+      if (dailyCanvas && dayLabels.length > 0) {
+        calendarUI.charts.push(new Chart(dailyCanvas.getContext("2d"), {
+          type: "bar",
+          data: {
+            labels: dayLabels,
+            datasets: [
+              {
+                label: "% Cumplido",
+                data: dayValues,
+                backgroundColor: dayColors,
+                borderRadius: 8,
+                maxBarThickness: 28
+              },
+              {
+                type: "line",
+                label: "Meta 80%",
+                data: dayLabels.map(() => 80),
+                borderColor: "rgba(245, 183, 0, 0.75)",
+                borderDash: [5, 5],
+                borderWidth: 1.5,
+                pointRadius: 0,
+                fill: false
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}%`
+                }
+              }
+            },
+            scales: {
+              y: {
+                min: 0,
+                max: 100,
+                ticks: { color: "#94A3B8", callback: (v) => v + "%", stepSize: 20 },
+                grid: { color: "rgba(255,255,255,0.06)" }
+              },
+              x: {
+                ticks: { color: "#94A3B8", font: { size: 11 } },
+                grid: { display: false }
+              }
+            }
+          }
+        }));
+      }
+
+      // 2. Last 6 months trend chart
+      const trendCanvas = document.getElementById("chart-monthly-trend");
+      if (trendCanvas) {
+        const shortMonths = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+        const tLabels = [];
+        const tValues = [];
+        const tColors = [];
+
+        for (let offset = 5; offset >= 0; offset--) {
+          const dt = new Date(y, m - offset, 1);
+          const ty = dt.getFullYear();
+          const tm = dt.getMonth();
+          tLabels.push(`${shortMonths[tm]} ${String(ty).slice(-2)}`);
+
+          const monthSessions = state.history.filter((h) => {
+            const hd = new Date(h.dateISO);
+            return !isNaN(hd.getTime()) && hd.getFullYear() === ty && hd.getMonth() === tm;
+          });
+          if (monthSessions.length > 0) {
+            const avg = Math.round(monthSessions.reduce((a, s) => a + getSessionPct(s), 0) / monthSessions.length);
+            tValues.push(avg);
+            tColors.push(getComplianceTier(avg).color);
+          } else {
+            tValues.push(0);
+            tColors.push("rgba(148, 163, 184, 0.25)");
+          }
+        }
+
+        calendarUI.charts.push(new Chart(trendCanvas.getContext("2d"), {
+          type: "bar",
+          data: {
+            labels: tLabels,
+            datasets: [
+              {
+                label: "Promedio mensual",
+                data: tValues,
+                backgroundColor: tColors,
+                borderRadius: 8,
+                maxBarThickness: 32
+              },
+              {
+                type: "line",
+                label: "Meta 80%",
+                data: tLabels.map(() => 80),
+                borderColor: "rgba(245, 183, 0, 0.75)",
+                borderDash: [5, 5],
+                borderWidth: 1.5,
+                pointRadius: 0,
+                fill: false
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}%`
+                }
+              }
+            },
+            scales: {
+              y: {
+                min: 0,
+                max: 100,
+                ticks: { color: "#94A3B8", callback: (v) => v + "%", stepSize: 20 },
+                grid: { color: "rgba(255,255,255,0.06)" }
+              },
+              x: {
+                ticks: { color: "#94A3B8", font: { size: 11 } },
+                grid: { display: false }
+              }
+            }
+          }
+        }));
+      }
+
+      // 3. Doughnut distribution chart
+      const doughCanvas = document.getElementById("chart-tier-doughnut");
+      if (doughCanvas && (greenCount + orangeCount + redCount) > 0) {
+        calendarUI.charts.push(new Chart(doughCanvas.getContext("2d"), {
+          type: "doughnut",
+          data: {
+            labels: ["≥80% Aceptable", "50–79% Parcial", "<50% Bajo"],
+            datasets: [{
+              data: [greenCount, orangeCount, redCount],
+              backgroundColor: ["#22C55E", "#F59E0B", "#EF4444"],
+              borderColor: "#131722",
+              borderWidth: 3
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "62%",
+            plugins: {
+              legend: { display: false }
+            }
+          }
+        }));
+      }
+    }
+
     function render() {
+      destroyCalendarCharts();
       renderHeaderProfile();
       renderDaySelector();
       updateTabBar();
       const main = document.getElementById("main-content");
       if (state.activeTab === "routine") {
         main.innerHTML = renderRoutineView();
+      } else if (state.activeTab === "calendar") {
+        main.innerHTML = renderCalendarView();
+        initCalendarCharts();
       } else if (state.activeTab === "timer") {
         main.innerHTML = renderTimerView();
       } else {
@@ -2365,6 +2874,12 @@
         return;
       }
 
+      if (target.dataset.calDay) {
+        calendarUI.selectedDateKey = calendarUI.selectedDateKey === target.dataset.calDay ? null : target.dataset.calDay;
+        render();
+        return;
+      }
+
       if (target.dataset.authMode) {
         cloud.authMode = target.dataset.authMode;
         renderAuthModalBody();
@@ -2372,6 +2887,24 @@
       }
 
       switch (target.id) {
+        case "btn-cal-prev":
+          calendarUI.month -= 1;
+          if (calendarUI.month < 0) {
+            calendarUI.month = 11;
+            calendarUI.year -= 1;
+          }
+          calendarUI.selectedDateKey = null;
+          render();
+          break;
+        case "btn-cal-next":
+          calendarUI.month += 1;
+          if (calendarUI.month > 11) {
+            calendarUI.month = 0;
+            calendarUI.year += 1;
+          }
+          calendarUI.selectedDateKey = null;
+          render();
+          break;
         case "btn-open-profile":
         case "btn-progress-edit-profile":
           openProfileModal();
@@ -2568,6 +3101,7 @@
             durationSec: workoutTimer.seconds,
             completedSets: st.doneSets,
             totalSets: st.totalSets,
+            pct: st.pct,
             volume: st.volume,
             unit: state.unit
           });
